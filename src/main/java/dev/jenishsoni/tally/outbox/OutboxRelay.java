@@ -62,7 +62,7 @@ class OutboxRelay {
         this.observations = observations;
     }
 
-    // Starting value from the plan: an idle tick is one indexed query, and an entry reaches Kafka
+    // Starting value: an idle tick is one indexed query, and an entry reaches Kafka
     // within about 200 ms of its commit.
     @Scheduled(fixedDelay = 200)
     void relay() {

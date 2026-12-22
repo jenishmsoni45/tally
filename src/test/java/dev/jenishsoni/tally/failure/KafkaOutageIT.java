@@ -24,10 +24,10 @@ import dev.jenishsoni.tally.account.Account;
  */
 class KafkaOutageIT extends FailureTest {
 
-    // From the plan: many times the producer's 3 s delivery timeout, so the relay fails batch after batch.
+    // Many times the producer's 3 s delivery timeout, so the relay fails batch after batch.
     private static final Duration OUTAGE = Duration.ofSeconds(60);
 
-    // From the plan, and counted from the restore rather than from when the wait starts.
+    // Counted from the restore rather than from when the wait starts.
     private static final Duration DRAIN_DEADLINE = Duration.ofSeconds(30);
 
     // Roughly ten transfers a second, so the cut leaves a backlog several relay batches long.
@@ -101,7 +101,7 @@ class KafkaOutageIT extends FailureTest {
         return new Outage(cutAt, countedAt, unpublished, System.nanoTime());
     }
 
-    // The whole outbox rather than this test's rows, as the plan asks for it to drain to zero.
+    // The whole outbox rather than this test's rows, because all of it must drain to zero.
     private long unpublished() {
         return database.sql("select count(*) from outbox where published_at is null").query(Long.class).single();
     }

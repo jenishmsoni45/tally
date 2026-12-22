@@ -28,7 +28,6 @@ public class ReconciliationJob {
 
     // Starting value, not a measurement: unlike a posting (5 s default), the recount reads every
     // journal line, and it is still bounded so a stuck run gives back its pooled connection.
-    // Phase 8 measures it and may change it.
     private static final Duration TRANSACTION_TIMEOUT = Duration.ofSeconds(30);
 
     private final ReconciliationRepository repository;

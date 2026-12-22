@@ -54,13 +54,25 @@ flowchart LR
 - Every entry sums to zero per currency, checked in code and again at commit by a deferred constraint trigger. A second deferred trigger refuses an entry with no lines, and a composite foreign key keeps each line in its account's currency ([V2__journal.sql](src/main/resources/db/migration/V2__journal.sql)).
 - Money is a `long` count of cents plus a 3-letter currency code. Arithmetic uses `Math.addExact` and `Math.negateExact`, so an overflow is refused with a 422 instead of wrapping around ([Money.java](src/main/java/dev/jenishsoni/tally/common/Money.java)).
 - The app connects as `tally_app`, which has SELECT and INSERT on the journal tables and no UPDATE or DELETE ([V3__app_role.sql](src/main/resources/db/migration/V3__app_role.sql)). Flyway runs as the schema owner.
-- Traces and metrics go over OTLP to grafana/otel-lgtm. Log lines are JSON on the console with `traceId`, `spanId`, `entry_id` and `idempotency_key`; they are not sent to Loki (an open decision in [PROGRESS.md](PROGRESS.md)).
+- Traces and metrics go over OTLP to grafana/otel-lgtm. Log lines are JSON on the console with `traceId`, `spanId`, `entry_id` and `idempotency_key`; they are not sent to Loki (see [limitations](docs/limitations.md)).
+
+## Key decisions
+
+| Decision | Why | What it costs |
+| --- | --- | --- |
+| [Outbox row in the posting transaction](docs/adr/0003-outbox-over-dual-writes.md), not a direct Kafka send | The database and Kafka can't commit together, so a direct send can lose or invent events | Events arrive later and may repeat; consumers dedupe |
+| [Row locks in a fixed order](docs/adr/0002-sorted-row-locks-over-serializable.md), not SERIALIZABLE | No deadlocks and no retry loop; without the ordering the same test failed 5 of 5 runs | A hot account handles one posting at a time |
+| [Append-only journal with reversals](docs/adr/0005-append-only-entries-with-reversals.md), not updates | History can't be edited, and the database role enforces it | Storage only grows |
+| [Idempotency key saved with the entry](docs/adr/0006-idempotency-key-semantics.md) | A retry replays the first answer, even after a crash | Keys never expire yet |
+| [Whole cents in a `long`](docs/adr/0004-long-cents-over-bigdecimal.md), not `BigDecimal` | No rounding, and overflow throws | No fractions of a cent |
+| [Risk check before the transaction](docs/adr/0007-risk-call-before-the-posting-transaction.md), not inside it | A slow risk engine never holds a lock or connection | Needs a backup answer when there is no reply |
+| [Plain SQL](docs/adr/0001-plain-sql-over-jpa.md), not JPA | Every statement and lock is visible | More SQL to write and review |
 
 ## Run it
 
 You need:
 
-- JDK 25. The build asks Gradle for a Java 25 toolchain and has no toolchain resolver in `settings.gradle.kts`, so Gradle does not download one: JDK 25 must already be installed where Gradle finds it, for example as `JAVA_HOME`. PLAN.md suggests Eclipse Temurin 25.
+- JDK 25. The build asks Gradle for a Java 25 toolchain and has no toolchain resolver in `settings.gradle.kts`, so Gradle does not download one: JDK 25 must already be installed where Gradle finds it, for example as `JAVA_HOME`. Eclipse Temurin 25 works.
 - Docker, running. On macOS, if you clone into a privacy-protected folder such as Desktop, Docker needs access to that folder, because `compose.yaml` mounts the Grafana dashboard from `ops/grafana/`.
 - Free local ports 5432, 9092, 9094, 3000, 4317 and 4318 for the Compose stack, and 8080 for the app. 9094 is Kafka's second listener, for containers of other Compose projects.
 - `curl`, `jq` and `openssl` for the examples below.
@@ -156,7 +168,7 @@ curl -s -X POST "localhost:8080/entries/$ENTRY/reverse" -H "Idempotency-Key: rev
 curl -s -X POST localhost:8080/admin/reconcile -H "Authorization: Bearer $TALLY_ADMIN_API_KEY" | jq .
 ```
 
-Every error the API maps is an RFC 9457 problem (`application/problem+json`): 400 for validation or a missing `Idempotency-Key`, 401 for an admin request without the right key, 403 for a transfer the risk check held or blocked (the body has its `decisionId`), 404 for an unknown id, 409 for a duplicate account code, a key reused for a different request or a second reversal, 422 for an entry the ledger refuses (unbalanced, insufficient funds, a line in a currency its account does not hold, or amounts too large to add exactly), and 503 when the database times out or is unavailable, or when the risk check gave no decision and its backup answer refused the transfer. The 403 and the risk check's 503 happen only with the check on (see [Risk check](#risk-check)). An exception no handler maps still gets Spring Boot's plain error JSON with a 500; a catch-all problem handler is listed under Ideas in PROGRESS.md.
+Every error the API maps is an RFC 9457 problem (`application/problem+json`): 400 for validation or a missing `Idempotency-Key`, 401 for an admin request without the right key, 403 for a transfer the risk check held or blocked (the body has its `decisionId`), 404 for an unknown id, 409 for a duplicate account code, a key reused for a different request or a second reversal, 422 for an entry the ledger refuses (unbalanced, insufficient funds, a line in a currency its account does not hold, or amounts too large to add exactly), and 503 when the database times out or is unavailable, or when the risk check gave no decision and its backup answer refused the transfer. The 403 and the risk check's 503 happen only with the check on (see [Risk check](#risk-check)). An exception no handler maps still gets Spring Boot's plain error JSON with a 500; a catch-all problem handler is on the list in [limitations](docs/limitations.md).
 
 To see a posting's trace, open Grafana's Explore, choose Tempo and search `{ span.entry_id = "<entry id>" }`. For an entry posted once it finds two traces: the HTTP request that posted the entry, and the relay's publish to Kafka. Each replay of the request adds one more request trace. Tempo indexes traces with a delay: in a run on 2026-10-28 all of them were found only on the sixth search, made 5 s apart.
 
@@ -184,7 +196,7 @@ With the check on, tally refuses to start if `url` is not an absolute http(s) UR
 | no decision (no answer within the timeout, an error, or a reply tally cannot use), backup answer allow | 201: the transfer posts with `riskCheck` `fallback` and `decisionId` null |
 | no decision, backup answer hold or block | 503, type `/problems/risk-unavailable`; nothing posts |
 
-A refused transfer (403 or 503) saves no idempotency key, so a retry with the same key asks the risk engine again. The risk engine keeps its own answer per key, though: once it has decided a key, the same key with a different transfer is a 409, even when tally refused the first one with a 404 or 422. With the check off, such a key can be reused for a corrected request. With the check on and nothing listening on the URL, every transfer gets the backup answer, which is `hold` by default, so a 503. At most 100 calls to the risk engine are in flight at once, and a transfer over that gets the backup answer at once rather than waiting. tally closes a connection to the risk engine after 4 s idle, below the 5 s for which the contract has the risk engine keep one open; the setting, `jdk.httpclient.keepalive.timeout`, is set in `main` and applies to every JDK HTTP client in tally. Entries posted with the check off, general entries and reversals have `riskCheck` `none` and `decisionId` null. Both fields are in the 201 body, the saved response and the Kafka event, and a replay of a response saved before Phase 10 shows them as null and `none`.
+A refused transfer (403 or 503) saves no idempotency key, so a retry with the same key asks the risk engine again. The risk engine keeps its own answer per key, though: once it has decided a key, the same key with a different transfer is a 409, even when tally refused the first one with a 404 or 422. With the check off, such a key can be reused for a corrected request. With the check on and nothing listening on the URL, every transfer gets the backup answer, which is `hold` by default, so a 503. At most 100 calls to the risk engine are in flight at once, and a transfer over that gets the backup answer at once rather than waiting. tally closes a connection to the risk engine after 4 s idle, below the 5 s for which the contract has the risk engine keep one open; the setting, `jdk.httpclient.keepalive.timeout`, is set in `main` and applies to every JDK HTTP client in tally. Entries posted with the check off, general entries and reversals have `riskCheck` `none` and `decisionId` null. Both fields are in the 201 body, the saved response and the Kafka event, and a replay of a response saved before the check was added shows them as null and `none`.
 
 The timer `ledger.risk.duration` times each call, tagged with its outcome (`allow`, `hold`, `block`, `conflict`, `timeout`, `unavailable` or `invalid`), and the dashboard has a panel for it. The "Posted entry" log line carries `decision_id`, and each backup answer logs one WARN line. `ledger.posting.duration` still times the whole request, so with the check on it includes the wait for the risk engine.
 
@@ -192,21 +204,21 @@ The contract and the reasons are in [docs/risk-decision-call.md](docs/risk-decis
 
 ## Results
 
-Every number below comes from a real run recorded in [PROGRESS.md](PROGRESS.md) or [load/results/](load/results/), with its conditions there.
+Every number below comes from a real run recorded in [measurements](docs/measurements.md) or [load/results/](load/results/), with its conditions there.
 
-Correctness. Runs on the author's Mac (darwin arm64; recorded as Apple M4, 16 GB from Phase 6 on), Java 25.0.1, Gradle 9.8.1, Docker 29.8.2 (to Phase 4) or 29.9.2 (from Phase 5), test containers postgres:18.6 and apache/kafka:4.3.1, images already pulled. Pass counts are real runs: a loop script for the tests, three separate runs for the crash test.
+Correctness. Runs on the author's Mac (darwin arm64; recorded as Apple M4, 16 GB from 2026-10-27 on), Java 25.0.1, Gradle 9.8.1, Docker 29.8.2 (to 2026-10-19) or 29.9.2 (from 2026-10-26), test containers postgres:18.6 and apache/kafka:4.3.1, images already pulled. Pass counts are real runs: a loop script for the tests, three separate runs for the crash test.
 
 | What | Result | When, code |
 | --- | --- | --- |
-| `./gradlew build` (every test except the simulation) | 123 tests, 0 failures, 0 skipped | Phase 8, final code `79f7837` |
-| `ConcurrencyIT`: 50 threads x 200 random transfers over 10 accounts of 10,000 cents, seed 20261017 | passed 20 of 20 in a loop; 20 of 20 again on the one change below (`f47b380`, Phase 8) | 2026-10-18, Phase 2B |
-| The same test with balance locks taken in request order instead of sorted (experiment, not merged) | passed 0 of 5: PostgreSQL `deadlock detected` | 2026-10-18, Phase 2B |
-| `IdempotencyIT`: 20 simultaneous requests with one key | passed 20 of 20: all 201 with the same body, one entry | 2026-10-18, Phase 3 |
-| `ReversalIT`: one entry reversed by eight requests at once | passed 20 of 20: one 201 and seven 409, never a 422 | 2026-10-18, Phase 3 |
-| `OutboxRelayIT`: 500 transfers to a test consumer, with one relay and with two at once | passed 10 of 10, 0 duplicates in every run; with one relay, all 500 arrived 154 to 382 ms after the last post | 2026-10-19, Phase 4 |
-| `ReconciliationIT`: recounts in a loop while 4 posters x 100 transfers commit | passed 20 of 20; no busy account was ever reported as drift | 2026-10-27 UTC, Phase 5 |
-| `DbConnectionDropIT`: 3 s database cut during 200 concurrent transfers, every client retrying with its key | passed 20 of 20; 0 entries repeated on Kafka | 2026-10-27, Phase 6 |
-| `scripts/crash-test.sh`: kill -9 mid-run, restart, replay the same 5,000 iterations | passed 3 of 3, drift 0 each time; in the last run the replay answered 5,000 of 5,000 with 201, giving 5,000 entries | 2026-10-27 17:34, 17:49 and 18:48 UTC, Phase 6 |
+| `./gradlew build` (every test except the simulation) | 123 tests, 0 failures, 0 skipped | 2026-10-28, `79f7837` |
+| `ConcurrencyIT`: 50 threads x 200 random transfers over 10 accounts of 10,000 cents, seed 20261017 | passed 20 of 20 in a loop; 20 of 20 again on the one change below (`f47b380`) | 2026-10-18 |
+| The same test with balance locks taken in request order instead of sorted (experiment, not merged) | passed 0 of 5: PostgreSQL `deadlock detected` | 2026-10-18 |
+| `IdempotencyIT`: 20 simultaneous requests with one key | passed 20 of 20: all 201 with the same body, one entry | 2026-10-18 |
+| `ReversalIT`: one entry reversed by eight requests at once | passed 20 of 20: one 201 and seven 409, never a 422 | 2026-10-18 |
+| `OutboxRelayIT`: 500 transfers to a test consumer, with one relay and with two at once | passed 10 of 10, 0 duplicates in every run; with one relay, all 500 arrived 154 to 382 ms after the last post | 2026-10-19 |
+| `ReconciliationIT`: recounts in a loop while 4 posters x 100 transfers commit | passed 20 of 20; no busy account was ever reported as drift | 2026-10-27 UTC |
+| `DbConnectionDropIT`: 3 s database cut during 200 concurrent transfers, every client retrying with its key | passed 20 of 20; 0 entries repeated on Kafka | 2026-10-27 |
+| `scripts/crash-test.sh`: kill -9 mid-run, restart, replay the same 5,000 iterations | passed 3 of 3, drift 0 each time; in the last run the replay answered 5,000 of 5,000 with 201, giving 5,000 entries | 2026-10-27 17:34, 17:49 and 18:48 UTC |
 | `./gradlew simulationTest`: 20 seeds x 500 random operations | 20 of 20 seeds passed, 10,000 operations; passed again on `79f7837` with the same totals | 2026-10-27 20:05 UTC, `171a985` |
 
 Load. Final code `79f7837`, scenario runs started 2026-10-28 00:51 UTC. Apple M4, 10 cores, 16 GiB, macOS 27.0, Java 25.0.1, k6 v2.3.0, Docker 29.9.2 with 5 CPUs for its VM. k6, the app (the boot jar with the `load` profile) and the Compose stack all run on this one machine. Connection pool of 10; 1,000 seeded accounts with 10,000,000 cents each; a new `Idempotency-Key` per iteration; every run on a new stack with an empty database. Scenario A (`load/transfers.js`) pays between random accounts, scenario B (`load/hot-account.js`) pays account 1 every time; both ramp to 50 virtual users (VUs) over 1 min and hold 3 min. The numbers count the transfers alone. "Outbox at end" is the rows not yet published to Kafka when k6 finished. The raw k6 summaries, console output, conditions and samples are in [load/results/2026-10-28/](load/results/2026-10-28/).
@@ -243,59 +255,29 @@ What failed first in each scenario, the root cause and the fix: [docs/failure-ta
 
 ## What broke
 
-- **Database failures answered 500, not 503** (Phase 6, 2026-10-27). In the first runs of `DbConnectionDropIT` and `SlowDbIT` the money was right, but every failed attempt got a 500 with Spring Boot's plain error JSON. `ApiExceptionHandler` had no handler for `CannotCreateTransactionException`, `TransactionSystemException` or `TransactionTimedOutException`, so they reached the servlet container. Fix: one handler answers database timeouts and outages with a 503 problem and logs them (`b75357b`), widened to Spring's DAO categories after code review (`5aca6d2`). `DbConnectionDropIT` now requires every failed attempt to be a 503 problem.
-- **A silent database link held requests for the whole cut** (Phase 6, 2026-10-27). The datasource had no socket read timeout, and the transaction timeout could not end a read already waiting on the silent link, because its cancel request goes over the same network. In a 15 s cut, 6 requests answered 503 after 15,065 to 15,073 ms, and only because the restore closed their connections. Fix: a pgjdbc `socketTimeout` of 35 s, just above the recount's 30 s transaction timeout (`2f8d0a1`). In a 40 s cut, all 6 then answered 503 after 35,053 to 35,055 ms, before the link came back.
-- **Unsorted locks deadlock** (Phase 2B, 2026-10-18). On the local branch `experiment/unsorted-locks`, balance rows were locked in the order the lines arrived. `ConcurrencyIT` passed 0 of 5 runs: a transfer A to B and another B to A each locked their first account and waited for the other's, and PostgreSQL aborted one of them with `deadlock detected`. With sorted locks the same test passed 40 of 40 runs. The branch was not merged.
-- **The sort order did not match PostgreSQL's** (Phase 2B, 2026-10-18). The lock order used `UUID.compareTo`, which is signed and differs from PostgreSQL's uuid order, so a later `order by account_id for update` could deadlock against a posting (found in code review). Fix: `Comparator.comparing(UUID::toString)` (`3f4dbcb`). Since `f47b380`, one statement locks all of a posting's rows with `order by account_id for update`, so PostgreSQL sets the order itself.
-- **A second reversal answered 422 instead of 409** (Phase 3, 2026-10-18). The overdraft check ran before the already-reversed check, so a reversal that came second could be refused for funds. Fix: the already-reversed check runs right after the balance locks are held, when a competing reversal has committed and is visible (in the commit that adds reversals, `9fc833a`). A mutation check that moves it back after the overdraft check fails 2 `ReversalIT` tests.
-- **Jackson cut 100.75 to 100** (Phase 2A, 2026-10-17). An `amount` of `100.75` was accepted and silently truncated to 100 cents (found by a test). Fix: `accept-float-as-int: false`, so it is now a 400 (`bfac303`).
-- **Two gaps in the schema's checks** (Phase 2A, 2026-10-17). A line's currency was not tied to its account's currency, and an entry with no lines passed the balance trigger (found in code review). Fix: a composite foreign key on `(account_id, currency)` and a second deferred trigger that refuses an entry with no lines (`31351ac`).
-- **The plan's network cut would have tested nothing** (Phase 6, 2026-10-27). PLAN.md cuts a link with a bandwidth of 0 both ways, but Toxiproxy 2.13.0 reads a bandwidth of 0 as no limit (its #764), so every byte would have gone through. Fix: the failure tests cut with a timeout toxic of 0 both ways, which drops every byte, and each test asserts that its fault reached the app (`FailureTest`).
-- **A database cut made Kafka see 17 entries twice** (Phase 6, 2026-10-27 17:50 UTC). Kafka acknowledged a relay batch, then the relay's `update outbox set published_at` failed on the cut link, so the batch rolled back and was sent again after the restore. Not a bug: delivery is at least once by design, and the test's consumer kept one copy of each by `entry_id`.
-- **The relay shared the posting timeout** (Phase 4, 2026-10-19). Its 4 s wait for Kafka's acks ran inside the 5 s posting transaction timeout, so a slow database could roll back a batch Kafka had fully acknowledged and send it again. Fix: the relay has its own 10 s transaction timeout (`d709af3`).
-- **The first load script ran scenario B on A's leftovers** (Phase 8, 2026-10-27). `scripts/load.sh` started one stack per invocation, so B ran on A's database and outbox backlog, and the six saturation steps shared one stack and one JVM. Fix: every run starts on a new stack with an empty database (`b021e34`), and the final scenario runs and the saturation run were made again on that code.
+- **Database failures answered 500, not 503** (2026-10-27). In the first runs of `DbConnectionDropIT` and `SlowDbIT` the money was right, but every failed attempt got a 500 with Spring Boot's plain error JSON. `ApiExceptionHandler` had no handler for `CannotCreateTransactionException`, `TransactionSystemException` or `TransactionTimedOutException`, so they reached the servlet container. Fix: one handler answers database timeouts and outages with a 503 problem and logs them (`b75357b`), widened to Spring's DAO categories after code review (`5aca6d2`). `DbConnectionDropIT` now requires every failed attempt to be a 503 problem.
+- **A silent database link held requests for the whole cut** (2026-10-27). The datasource had no socket read timeout, and the transaction timeout could not end a read already waiting on the silent link, because its cancel request goes over the same network. In a 15 s cut, 6 requests answered 503 after 15,065 to 15,073 ms, and only because the restore closed their connections. Fix: a pgjdbc `socketTimeout` of 35 s, just above the recount's 30 s transaction timeout (`2f8d0a1`). In a 40 s cut, all 6 then answered 503 after 35,053 to 35,055 ms, before the link came back.
+- **Unsorted locks deadlock** (2026-10-18). On the local branch `experiment/unsorted-locks`, balance rows were locked in the order the lines arrived. `ConcurrencyIT` passed 0 of 5 runs: a transfer A to B and another B to A each locked their first account and waited for the other's, and PostgreSQL aborted one of them with `deadlock detected`. With sorted locks the same test passed 40 of 40 runs. The branch was not merged.
+- **The sort order did not match PostgreSQL's** (2026-10-18). The lock order used `UUID.compareTo`, which is signed and differs from PostgreSQL's uuid order, so a later `order by account_id for update` could deadlock against a posting (found in code review). Fix: `Comparator.comparing(UUID::toString)` (`3f4dbcb`). Since `f47b380`, one statement locks all of a posting's rows with `order by account_id for update`, so PostgreSQL sets the order itself.
+- **A second reversal answered 422 instead of 409** (2026-10-18). The overdraft check ran before the already-reversed check, so a reversal that came second could be refused for funds. Fix: the already-reversed check runs right after the balance locks are held, when a competing reversal has committed and is visible (in the commit that adds reversals, `9fc833a`). A mutation check that moves it back after the overdraft check fails 2 `ReversalIT` tests.
+- **Jackson cut 100.75 to 100** (2026-10-17). An `amount` of `100.75` was accepted and silently truncated to 100 cents (found by a test). Fix: `accept-float-as-int: false`, so it is now a 400 (`bfac303`).
+- **Two gaps in the schema's checks** (2026-10-17). A line's currency was not tied to its account's currency, and an entry with no lines passed the balance trigger (found in code review). Fix: a composite foreign key on `(account_id, currency)` and a second deferred trigger that refuses an entry with no lines (`31351ac`).
+- **My first way of cutting the network would have tested nothing** (2026-10-27). I meant to cut a link with a bandwidth of 0 both ways, but Toxiproxy 2.13.0 reads a bandwidth of 0 as no limit (its #764), so every byte would have gone through. Fix: the failure tests cut with a timeout toxic of 0 both ways, which drops every byte, and each test asserts that its fault reached the app (`FailureTest`).
+- **A database cut made Kafka see 17 entries twice** (2026-10-27 17:50 UTC). Kafka acknowledged a relay batch, then the relay's `update outbox set published_at` failed on the cut link, so the batch rolled back and was sent again after the restore. Not a bug: delivery is at least once by design, and the test's consumer kept one copy of each by `entry_id`.
+- **The relay shared the posting timeout** (2026-10-19). Its 4 s wait for Kafka's acks ran inside the 5 s posting transaction timeout, so a slow database could roll back a batch Kafka had fully acknowledged and send it again. Fix: the relay has its own 10 s transaction timeout (`d709af3`).
+- **The first load script ran scenario B on A's leftovers** (2026-10-27). `scripts/load.sh` started one stack per invocation, so B ran on A's database and outbox backlog, and the six saturation steps shared one stack and one JVM. Fix: every run starts on a new stack with an empty database (`b021e34`), and the final scenario runs and the saturation run were made again on that code.
 
-## Design influences
+## How it was built
 
-### Wealthsimple, [Inside the Book of Record](https://engineering.wealthsimple.com/inside-the-book-of-record)
-
-The post says "The book of record is the source of truth for what happened to a client's money." It records "in double-entry form, append-only, with reversal symmetry", and "corrections are compensating entries, never edits". "Every event has a stable identifier." "The same event submitted twice is a no-op; the same identifier with a different payload is a validation error."
-
-What tally does with it: the journal tables are tally's book of record, and every entry balances per currency. `tally_app` cannot UPDATE or DELETE a journal row, so a correction is a reversal entry with the mirror-image lines, allowed once per entry. A posting's stable identifier is its `Idempotency-Key`: the same request again replays the saved response, and the same key with a different request is refused.
-
-Where tally differs: it answers a key reused with a different request with 409 Conflict rather than as a validation error. The post names no database, message broker or language; PostgreSQL, the outbox and Kafka are tally's own choices.
-
-### Shopify, [10 Tips for Building Resilient Payment Systems](https://shopify.engineering/building-resilient-payment-systems) (Bart de Water, 2022)
-
-The post recommends lower timeouts for calls to other services ("an open timeout of one second with a write and read or query timeout of five seconds is a decent starting point"), circuit breakers, understanding capacity (Little's law) and limiting incoming work, and monitoring the four golden signals: latency, traffic, errors and saturation. It recommends structured logs in JSON or key=value with an ID that links related lines, and idempotency keys so a payment or refund happens exactly once. It describes reconciling Shopify's records against its financial partners' records and recording mismatches as anomalies in its database. It recommends load testing, noting that queues start growing around 70 to 80 percent of capacity.
-
-What tally does with it:
-
-- Explicit timeouts, with the reason for each written next to it in `application.yaml` or the code: 2,000 ms to get a pooled connection, 5 s per posting transaction, 10 s per relay batch, 30 s for the recount, a 35 s socket read timeout, Kafka sends bounded by `delivery.timeout.ms` 3000, `request.timeout.ms` 2000 and `max.block.ms` 1000, and 100 ms for the risk check's call when it is on, with at most 100 such calls in flight.
-- JSON console logs that carry `traceId`, `entry_id` and `idempotency_key`, so one posting attempt can be followed across lines and into its trace.
-- An `Idempotency-Key` on every posting endpoint.
-- A dashboard with posting latency, postings per second, outcomes (posted, replayed, rejected, failed), balance lock wait, the outbox backlog, drifted accounts, and risk check calls by outcome with their p99. Pool use is not on it; `scripts/load.sh` samples it during load runs.
-- A recount that records drift, and a saturation run that found where requests start to queue (see Results).
-
-Where tally differs: with the risk check off, tally calls no other services, so its timeouts bound its own pool, transactions, socket and Kafka sends. With it on, its one HTTP client call, to the risk engine, ends within `tally.risk.timeout` plus a small margin for tally's own work and thread scheduling (`RiskDecisionIT` holds it to 300 ms over a 1,000 ms timeout), and a missing answer becomes the backup answer. Its recount checks stored balances against their own lines, not against a partner's records; it appends what it finds to `reconciliation_drift` and never fixes a balance. There are no circuit breakers and no load shedding on the posting endpoints; both are on PLAN.md's stretch list. Only the risk check sheds: a transfer that finds 100 calls in flight gets the backup answer at once. A request waits up to 2,000 ms for one of the pool's 10 connections and then gets a 503.
-
-### Shopify, [Building Resilient GraphQL APIs Using Idempotency](https://shopify.engineering/building-resilient-graphql-apis-using-idempotency) (Todd Jefferson, 2019)
-
-The post has every mutation take an idempotency key that uniquely identifies the request. "If the request was previously completed, the previous response can be returned immediately." A concurrent request with the same key is rejected with HTTP 409, so the client can retry shortly, and the work is split into recovery points so the state is known after an error.
-
-What tally does with it: every posting endpoint requires an `Idempotency-Key`, and a completed posting's response is saved in the same transaction as its entry and replayed on every retry.
-
-Where tally differs: a concurrent request with the same key does not get a 409. Its `insert ... on conflict do nothing` waits for the first request's uncommitted row, then finds the saved response and replays it. In `RetryStormIT` (2026-10-27), 50 identical requests at once gave 50 answers of 201 with identical bodies and one entry. A key reused for a different request is a 409; the post does not cover that case. The Wealthsimple post refuses it too, as a validation error. There are no recovery points, because the posting transaction makes no external calls (the risk check runs before it and saves nothing) and commits whole or not at all. Only a completed posting saves its key: a refused one (404, 422, or the risk check's 403 and 503) saves none and runs again on retry.
+I designed this and reviewed each phase; AI tools helped with the implementation.
 
 ## More
 
-- [docs/adr/](docs/adr/): the seven decisions: plain SQL over JPA (0001), sorted row locks over SERIALIZABLE (0002), outbox over dual writes (0003), long cents over BigDecimal (0004), append-only entries with reversals (0005), idempotency key semantics (0006), risk call before the posting transaction (0007).
-- [docs/design.md](docs/design.md): event ordering and delivery.
-- [docs/risk-decision-call.md](docs/risk-decision-call.md): the risk check's contract, behaviour and reasons.
-- [docs/failure-table.md](docs/failure-table.md): each failure scenario, what failed first, the root cause and the fix.
+- [docs/design.md](docs/design.md): the problem, goals, ledger rules, and event ordering and delivery.
+- [docs/adr/](docs/adr/): the seven decisions above in full, with the alternatives.
+- [docs/risk-decision-call.md](docs/risk-decision-call.md): the risk check's contract and behaviour.
+- [docs/failure-table.md](docs/failure-table.md): what failed first in each failure test, the cause and the fix.
+- [docs/measurements.md](docs/measurements.md): every measured result with its date and conditions.
+- [docs/limitations.md](docs/limitations.md): what it doesn't do yet, and what I'd change next.
+- [docs/design-influences.md](docs/design-influences.md): what I took from Wealthsimple's and Shopify's engineering posts, and where tally differs.
 - [docs/demo-script.md](docs/demo-script.md): a 2-minute demo.
-- [PROGRESS.md](PROGRESS.md): every measured result with its date and conditions, what broke in each phase, open decisions and ideas.
-
-## How I used AI
-
-TODO: written by the author.

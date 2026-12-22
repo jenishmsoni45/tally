@@ -12,7 +12,7 @@ import dev.jenishsoni.tally.simulation.LedgerModel.ModelAccount;
 import dev.jenishsoni.tally.simulation.LedgerModel.ModelEntry;
 
 /**
- * Chooses each operation of a simulation run in the plan's mix: open account 5%, transfer 60%, multi-line entry
+ * Chooses each operation of a simulation run in this mix: open account 5%, transfer 60%, multi-line entry
  * 15%, reverse 10% and retry an earlier request 10%, a fifth of those retries reusing an earlier posting's key for a
  * different request. These are the weights of each draw; a kind that cannot be made yet falls back to another, so a
  * run's actual mix differs a little. Most operations are ones the ledger accepts, so balances keep moving; a few

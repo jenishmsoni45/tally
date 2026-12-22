@@ -1,10 +1,10 @@
 # 0007. Risk call before the posting transaction
 
-Status: accepted (Phase 10)
+Status: accepted
 
 ## Context
 
-In Phase 10 a transfer can ask the risk engine, a separate service, whether it may go ahead ([docs/risk-decision-call.md](../risk-decision-call.md)). The risk engine answers allow, hold or block, or gives no decision: it can be slow, down, or send a reply tally cannot use. tally waits `tally.risk.timeout` (100 ms), plus a small margin for its own work and thread scheduling, before it uses the backup answer. A posting is one transaction on one of the pool's 10 connections. It claims the idempotency key, locks the touched balance rows and holds them until commit, so postings on one account queue on its lock (ADR 0002). Where the call sits decides what tally holds while it waits, and whether a refusal can still stop the money from moving.
+A transfer can ask the risk engine, a separate service, whether it may go ahead ([docs/risk-decision-call.md](../risk-decision-call.md)). The risk engine answers allow, hold or block, or gives no decision: it can be slow, down, or send a reply tally cannot use. tally waits `tally.risk.timeout` (100 ms), plus a small margin for its own work and thread scheduling, before it uses the backup answer. A posting is one transaction on one of the pool's 10 connections. It claims the idempotency key, locks the touched balance rows and holds them until commit, so postings on one account queue on its lock (ADR 0002). Where the call sits decides what tally holds while it waits, and whether a refusal can still stop the money from moving.
 
 ## Decision
 
@@ -28,7 +28,7 @@ Good:
 Costs:
 
 - A transfer the risk engine allowed can still be refused by tally (unknown account 404, wrong currency or insufficient funds 422). The risk engine then has a decision with no entry, and tally does not tell it what happened. A retry of that key with a corrected transfer is then a 409, because the risk engine has decided the key for the first one; with the check off, tally would post it.
-- During a risk engine outage every transfer still asks it and can wait up to the timeout before tally uses the backup answer. There is no circuit breaker in this phase (PLAN.md stretch list). While the backup answer is `hold`, the default, an outage stops every transfer.
+- During a risk engine outage every transfer still asks it and can wait up to the timeout before tally uses the backup answer. There is no circuit breaker yet. While the backup answer is `hold`, the default, an outage stops every transfer.
 - A refusal by the backup answer is a 503, not a 403, because nothing was decided. The key is not saved, so a retry with the same key asks the risk engine again.
 - `ledger.posting.duration` times the whole HTTP path, so with the check on it includes the call. `ledger.risk.duration` times the call alone.
 - Two first requests with one key both pass the replay check and both ask the risk engine, which gives both the same answer. The claim inside the transaction then lets one post and the other replay.

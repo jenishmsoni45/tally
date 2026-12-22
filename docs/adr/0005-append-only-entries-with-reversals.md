@@ -1,6 +1,6 @@
 # 0005. Append-only entries with reversals
 
-Status: accepted (Phase 2A, reversals in Phase 3)
+Status: accepted
 
 ## Context
 
@@ -20,16 +20,16 @@ Good:
 
 - Full history. An account's lines explain its balance, and an asOf balance is the sum of the lines of entries created by then.
 - The app cannot rewrite history. `JournalSchemaIT.theApplicationRoleCannotChangeOrDeleteJournalRows` runs UPDATE and DELETE on both journal tables as `tally_app` and expects `insufficient_privilege`. `JournalSchemaIT` also covers the commit-time checks and the one-reversal index.
-- `ReversalIT`'s eight-at-once test passed 20 of 20 runs, each with one 201 and seven 409s and never a 422 (Phase 3, 2026-10-18). A mutation moved the reversed check after the overdraft check, and two `ReversalIT` tests failed ([PROGRESS.md](../../PROGRESS.md) Phase 3).
-- Drift is reported, never patched. `ReconciliationIT` passed 20 of 20 runs while transfers committed during the recounts (Phase 5). The crash test and every failure test ended with no drift ([docs/failure-table.md](../failure-table.md)).
+- `ReversalIT`'s eight-at-once test passed 20 of 20 runs, each with one 201 and seven 409s and never a 422 (2026-10-18). A mutation moved the reversed check after the overdraft check, and two `ReversalIT` tests failed ([measurements](../measurements.md)).
+- Drift is reported, never patched. `ReconciliationIT` passed 20 of 20 runs while transfers committed during the recounts. The crash test and every failure test ended with no drift ([docs/failure-table.md](../failure-table.md)).
 
 Costs:
 
 - Undoing a mistake takes a second entry, and posting the corrected version takes a third. The reversal is dated when it is posted, because the endpoint takes no body.
-- Storage only grows: journal, outbox and key rows are never deleted (PROGRESS.md Ideas).
-- The stored balance is a second copy of the truth, kept in step by the posting and checked by the recount. asOf filters on `created_at`, the transaction start, so it can miss a posting that is still committing (PROGRESS.md Ideas).
+- Storage only grows: journal, outbox and key rows are never deleted ([limitations](../limitations.md)).
+- The stored balance is a second copy of the truth, kept in step by the posting and checked by the recount. asOf filters on `created_at`, the transaction start, so it can miss a posting that is still committing ([limitations](../limitations.md)).
 - The guarantee is against the app role, not the owner. `ReconciliationIT` plants drift as the owner.
-- Nothing in the schema ties `kind` and `reverses_id` together (PROGRESS.md Ideas).
+- Nothing in the schema ties `kind` and `reverses_id` together ([limitations](../limitations.md)).
 
 ## Alternatives
 

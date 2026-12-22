@@ -220,3 +220,14 @@ Apple M4, 16 GiB, Java 25.0.1, Docker 29.9.2; postgres:18.6, apache/kafka:4.3.1,
 | Final code: `kafka-console-consumer.sh --bootstrap-server host.docker.internal:9094 --topic ledger.entries --from-beginning --max-messages 1` in a throwaway `apache/kafka:4.3.1` container | printed the entry posted just before it (`d233d727-...`, kind `entry`) with `"riskCheck": "none", "decisionId": null` |
 | Earlier code: before the code review (14:51 UTC) and after its fixes (`e795e19`, 17:08 UTC) | the same steps: 503 in 0.025218 s and 0.031996 s, and each time the container read an event with both fields |
 | SIGTERM to the app's JVM after the check | port 8080 free, and Compose stopped its three containers |
+
+## Idle connection lifetime, 2026-12-22
+
+Apple M4, Java 25.0.1. A throwaway program answered one request per connection, then timed how long the JDK's `HttpClient` left the idle connection open.
+
+| `jdk.httpclient.keepalive.timeout` | Connections | Shortest | Longest |
+| --- | --- | --- | --- |
+| 4 s (before) | 300 | 3,022 ms | 6,999 ms |
+| 1 s (now) | 1,000 | 5 ms | 3,994 ms |
+
+In both runs most connections closed within the setting, and the rest took up to 3 s longer. With 1 s, a throwaway loop of 300 runs of the keep-alive test's steps on `RiskClient` passed 300 of 300: calls in a row reused a connection, and a call after 5 s never did.

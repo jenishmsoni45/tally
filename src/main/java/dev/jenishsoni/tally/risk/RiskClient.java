@@ -54,10 +54,15 @@ public class RiskClient {
     // The JDK HttpClient's setting for how long it keeps an idle connection, in seconds; 30 when not set.
     static final String KEEP_ALIVE_PROPERTY = "jdk.httpclient.keepalive.timeout";
 
-    // Below the 5 s for which the risk engine keeps an idle connection open (docs/risk-decision-call.md, 4.3), so tally
-    // drops an idle connection first and never sends a request on one the risk engine is closing. The JDK doesn't
-    // retry a POST, so that request would be no decision.
-    static final Duration KEEP_ALIVE = Duration.ofSeconds(4);
+    // The JDK can keep an idle connection up to 3 s longer than this: its cleanup loop can miss an expiry by under a
+    // millisecond and then sleeps for 3 s. So 1 s here means at most about 4 s (measured in docs/measurements.md),
+    // below the 5 s for which the risk engine keeps an idle connection open (docs/risk-decision-call.md, 4.3). tally
+    // then drops an idle connection first and never sends a request on one the risk engine is closing. The JDK
+    // doesn't retry a POST, so that request would be no decision.
+    static final Duration KEEP_ALIVE = Duration.ofSeconds(1);
+
+    // The longest an idle connection can live: KEEP_ALIVE plus the JDK's 3 s.
+    static final Duration MAX_IDLE = KEEP_ALIVE.plusSeconds(3);
 
     private final RiskProperties properties;
     private final JsonMapper json;

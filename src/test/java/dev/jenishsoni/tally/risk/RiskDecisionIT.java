@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -339,16 +340,20 @@ class RiskDecisionIT {
                 .isEqualTo(String.valueOf(RiskClient.KEEP_ALIVE.toSeconds()));
         RiskClient risk = standaloneClient(Decision.HOLD);
 
-        ask(risk);
-        ask(risk);
+        // Several calls, because the JDK may drop a connection just after any one of them.
+        int callsInARow = 5;
+        for (int call = 0; call < callsInARow; call++) {
+            ask(risk);
+        }
         // The fake keeps an idle connection for 30 s, so a new connection after this wait is tally's doing.
-        Thread.sleep(RiskClient.KEEP_ALIVE.plusSeconds(1));
+        Thread.sleep(RiskClient.MAX_IDLE.plusSeconds(1));
         ask(risk);
 
         List<Integer> ports = guard.received().stream().map(FakeGuard.Received::clientPort).toList();
-        assertThat(ports).hasSize(3);
-        assertThat(ports.get(1)).as("the second call's connection").isEqualTo(ports.get(0));
-        assertThat(ports.get(2)).as("the connection of a call after the keep-alive").isNotEqualTo(ports.get(0));
+        assertThat(ports).hasSize(callsInARow + 1);
+        List<Integer> before = ports.subList(0, callsInARow);
+        assertThat(Set.copyOf(before)).as("connections of calls in a row").hasSizeLessThan(callsInARow);
+        assertThat(before).as("connections before the wait").doesNotContain(ports.getLast());
     }
 
     @Test

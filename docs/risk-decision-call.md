@@ -1,6 +1,6 @@
 # Risk decision call
 
-The spec for Phase 10 in PLAN.md. Before a transfer opens its posting transaction, tally asks the risk engine (project 2, `github.com/jenishmsoni45/risk-engine`) whether it may go ahead. The risk engine answers allow, hold or block from rules over rolling per-account features it builds from tally's `ledger.entries` events. The decisions below were settled in the risk engine's planning (its `docs/decisions.md`, D2 to D11).
+Before a transfer opens its posting transaction, tally asks the [risk engine](https://github.com/jenishmsoni45/risk-engine) whether it may go ahead. The risk engine answers allow, hold or block from rules over rolling per-account features it builds from tally's `ledger.entries` events. The decisions below were settled in the risk engine's planning (its `docs/decisions.md`, D2 to D11).
 
 ## 1. The story
 
@@ -107,7 +107,7 @@ Content-Type: application/problem+json
   "detail": "The risk check did not answer in time; try again. A transfer retried with the same Idempotency-Key moves money at most once." }
 ```
 
-- RFC 9457 allows a relative `type`, and Phase 10 kept the relative URIs above. The existing problems keep `about:blank`. The risk engine only needs the three types to be distinct and stable.
+- RFC 9457 allows a relative `type`, and tally uses the relative URIs above. The existing problems keep `about:blank`. The risk engine only needs the three types to be distinct and stable.
 - A refused transfer (403 or 503) saves no idempotency key, like every other refusal. A retry with the same key goes through the guard again: a held key is held again, and a key refused by the backup answer gets a real decision once the guard is back.
 
 ### 3.4 The backup answer
@@ -119,7 +119,7 @@ Content-Type: application/problem+json
 
 ### 3.5 The entry and the event
 
-Two new fields on every entry, in the 201 body, in responses saved from Phase 10 on, and in the Kafka event value:
+Two new fields on every entry, in the 201 body, in responses saved since the check was added, and in the Kafka event value:
 
 ```json
 {
@@ -139,7 +139,7 @@ Two new fields on every entry, in the 201 body, in responses saved from Phase 10
 
 - Both fields are always present (null is sent, like `reversesId`).
 - A reversal of a checked transfer is `none`: reversals never ask the guard.
-- Responses saved before Phase 10, and outbox rows written before it, don't have the fields. A replay of a response saved before Phase 10 shows them as `decisionId: null` and `riskCheck: none`, which is what V7's column default gives that entry's row, so the replay and the stored entry agree. The risk engine reads a missing field in an event as `decisionId: null, riskCheck: none`.
+- Responses saved before the check was added, and outbox rows written before it, don't have the fields. A replay of a response saved before the check was added shows them as `decisionId: null` and `riskCheck: none`, which is what V7's column default gives that entry's row, so the replay and the stored entry agree. The risk engine reads a missing field in an event as `decisionId: null, riskCheck: none`.
 - Everything else about the event is unchanged: same topic, key, partitions, at-least-once delivery and line-id ordering (docs/design.md, "Event ordering and delivery").
 
 ## 4. Behaviour in detail
@@ -164,8 +164,8 @@ The transaction boundary stays on the posting service, so the guard call happens
 
 - The whole guard call (connect, send, wait, read the body) ends within `tally.risk.timeout` plus a small margin, whatever the guard does: accept the connection and never answer, answer slowly, or send a body slowly. The tests measure this.
 - Connections to the guard are reused (keep-alive), so a normal call doesn't pay for a new TCP connection. tally closes a connection after 4 s idle, and the guard keeps an idle connection open for at least 5 s, so tally never sends a request on a connection the guard is closing. The JDK client doesn't retry a POST, so such a request would be no decision.
-- At most 100 calls are in flight at once: Little's law with Phase 8's peak, 1,857 transfers a second, and the guard's 50 ms p99 budget gives about 93. A transfer that finds 100 calls in flight doesn't wait for a slot: it is no decision at once, outcome `unavailable`, and gets the backup answer.
-- One way to get a hard deadline: build the client on the JDK `HttpClient` with a connect timeout and a per-request timeout that together fit within the budget. Phase 10 picks the mechanism; only the measured bound counts.
+- At most 100 calls are in flight at once: Little's law with the load test's peak, 1,857 transfers a second, and the guard's 50 ms p99 budget gives about 93. A transfer that finds 100 calls in flight doesn't wait for a slot: it is no decision at once, outcome `unavailable`, and gets the backup answer.
+- One way to get a hard deadline: build the client on the JDK `HttpClient` with a connect timeout and a per-request timeout that together fit within the budget. Only the measured bound counts.
 
 ### 4.4 Configuration
 
@@ -206,15 +206,15 @@ ports:
   - "127.0.0.1:9094:9094"
 ```
 
-This relies on Docker Desktop forwarding `host.docker.internal` to the Mac, which Phase 10's Verify checks with a throwaway consumer container. If that check fails, the fallback is to have the risk engine's Compose project join this project's network as an external network, with a listener advertised under the Kafka service's name; that is the owner's decision.
+This relies on Docker Desktop forwarding `host.docker.internal` to the Mac, which I checked with a throwaway consumer container. Where it isn't available, the fallback is to have the risk engine's Compose project join this project's network as an external network, with a listener advertised under the Kafka service's name.
 
-## 5. Out of scope for Phase 10
+## 5. Out of scope
 
 - The risk engine itself: rules, features, the decision log.
 - A review or release flow for held transfers (tally still has no pending state).
 - Asking the guard for entries or reversals.
 - Telling the guard what happened after it decided (posted, or refused with 404 or 422).
-- A circuit breaker that stops calling an unreachable guard for a while; during an outage every transfer waits out the timeout. (The plan's stretch list already has a circuit breaker for the posting endpoints.)
+- A circuit breaker that stops calling an unreachable guard for a while; during an outage every transfer waits out the timeout.
 - `Retry-After` on the 503, and authentication between tally and the risk engine (both run only on this machine).
 
 ## 6. What the risk engine does with it
@@ -224,6 +224,6 @@ For context; built in the risk engine's own phases.
 - Serves `POST /v1/decisions` as in 3.1 and 3.2, including the 409 and the current rule set's `onTimeout` in every 200, a replayed decision included.
 - Keeps an idle connection from tally open for at least 5 s (4.3).
 - Its ledger stub mimics this behaviour and the two event fields, so its CI can test without tally.
-- After Phase 10, captures a fixture from a real tally event (with the new fields) and tests that its stub's events parse the same way.
+- Captures a fixture from a real tally event (with the new fields) and tests that its stub's events parse the same way.
 - Its consumer reads `ledger.entries` through the container listener (4.6) when it runs against tally.
 - Uses `decisionId` from the event to join decisions to entries, and `riskCheck: fallback` to count money that moved unchecked.

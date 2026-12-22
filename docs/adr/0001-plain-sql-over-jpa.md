@@ -1,6 +1,6 @@
 # 0001. Plain SQL over JPA
 
-Status: accepted (Phase 1)
+Status: accepted
 
 ## Context
 
@@ -23,18 +23,18 @@ Rows map by hand to immutable records. The schema comes from Flyway migrations `
 
 Good:
 
-- Each statement a posting sends can be read and counted. In Phase 8 a transfer sent 12 statements and the commit, and the one change (`f47b380`) brought that down to 9. The change turned the per-account read, lock and update into one statement each. Scenario A gained about 16% throughput: the median of four alternating runs each was 1,333 req/s before and 1,543 after (2026-10-27, [PROGRESS.md](../../PROGRESS.md) Phase 8).
+- Each statement a posting sends can be read and counted. Before the load test, a transfer sent 12 statements and the commit, and the one change (`f47b380`) brought that down to 9. The change turned the per-account read, lock and update into one statement each. Scenario A gained about 16% throughput: the median of four alternating runs each was 1,333 req/s before and 1,543 after (2026-10-27, [measurements](../measurements.md)).
 - Money rules sit in the schema, where the app cannot get around them. `JournalSchemaIT.theApplicationRoleCannotChangeOrDeleteJournalRows` runs UPDATE and DELETE on both journal tables as `tally_app` and expects `insufficient_privilege` (grants in `V3__app_role.sql`).
 - The lock order is a property of one statement. It does not depend on how an ORM orders its loads.
 
 Costs:
 
 - Row mappers and SQL strings are maintained by hand. A renamed column fails a test, not the compiler.
-- Nothing is generated from entities. Every table, index and grant is a migration, and each new table needs its `tally_app` grants written out (PROGRESS.md Ideas).
-- Every query needs human review. In Phase 8 an entry without lines turned the account read into `in ()`, a SQL grammar error. The service now refuses such an entry first (`f9ea6f4`).
+- Nothing is generated from entities. Every table, index and grant is a migration, and each new table needs its `tally_app` grants written out ([limitations](../limitations.md)).
+- Every query needs human review. During load-test work, an entry without lines turned the account read into `in ()`, a SQL grammar error. The service now refuses such an entry first (`f9ea6f4`).
 
 ## Alternatives
 
 - JPA with Hibernate. It flushes when it chooses and updates entities it sees as changed. Ordered locking, `on conflict` and `skip locked` would be native queries anyway, so the posting path would be SQL inside an ORM. Never tried here.
 - Spring Data JDBC. Saving an aggregate that is not new deletes and re-inserts its child rows, which `tally_app` may not do to `journal_lines`.
-- jOOQ. It keeps SQL explicit and type-safe, but it is a dependency PLAN.md does not list, and its code generation adds a build step.
+- jOOQ. It keeps SQL explicit and type-safe, but it is another dependency, and its code generation adds a build step.

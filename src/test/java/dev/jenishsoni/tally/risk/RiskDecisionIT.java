@@ -402,7 +402,7 @@ class RiskDecisionIT {
         UUID entryId = UUID.randomUUID();
         String hash = RequestHash.of("transfer",
                 json.writeValueAsString(new TransferRequest(from.id(), to.id(), 300L, "CAD", null, null)));
-        // The body a Phase 9 tally saved: every field of the entry as it was then, and no risk fields.
+        // The body tally saved before the risk check existed: every field of the entry as it was then, and no risk fields.
         String savedBody = """
                 {"id":"%s","kind":"transfer","reversesId":null,"description":null,
                  "effectiveAt":"2026-10-28T12:00:00Z","createdAt":"2026-10-28T12:00:00Z",

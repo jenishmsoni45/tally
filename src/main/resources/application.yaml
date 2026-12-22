@@ -24,7 +24,7 @@ spring:
     # Starting value, not a measurement: a ledger transaction is a few indexed
     # statements, so 5 s is far above normal and still ends a stalled one well
     # before callers give up. Applied as a statement timeout inside the
-    # transaction. Phase 8 measures it and may change it.
+    # transaction. The load runs gave no reason to change it.
     default-timeout: 5s
   datasource:
     # The application connects as tally_app, never as the owner. compose.yaml marks its
@@ -38,7 +38,8 @@ spring:
     hikari:
       # Starting value, not a measurement: few connections keep Postgres from
       # thrashing, and posting transactions hold row locks, so a small pool also
-      # caps lock contention. Phase 8 measures it and may change it.
+      # caps lock contention. The load runs put the throughput knee at this size
+      # (docs/measurements.md).
       maximum-pool-size: 10
       # Starting value (ms): fail fast on a saturated pool rather than hang
       # callers, who get a 503 problem response and may retry with the same key.
@@ -49,8 +50,7 @@ spring:
         # Seconds. Without it a read on a connection the network has gone silent on waits until TCP gives up,
         # minutes later: the transaction timeout is checked only between statements, and its cancel request
         # goes over the same dead network (docs/failure-table.md). Starting value, just above the longest
-        # statement the app runs on purpose, the recount, which its 30 s transaction timeout caps. Phase 8
-        # measures it and may change it.
+        # statement the app runs on purpose, the recount, which its 30 s transaction timeout caps.
         "[socketTimeout]": 35
   kafka:
     producer:
@@ -90,7 +90,7 @@ management:
   tracing:
     sampling:
       # Every posting and every publish is traced, so any entry can be followed by its id. Starting
-      # value, not a measurement; Phase 8 measures the cost, and a busy production system would sample.
+      # value, not a measurement; a busy production system would sample.
       probability: 1.0
   observations:
     enable:
@@ -109,7 +109,7 @@ management:
     metrics:
       export:
         # Starting value: with the 1 min default, a stuck relay or new drift takes a minute to show
-        # on the dashboard. Phase 8 may change it.
+        # on the dashboard.
         step: 10s
   logging:
     export:

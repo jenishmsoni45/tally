@@ -45,7 +45,7 @@ public class RiskClient {
     // tally buffer an unbounded body; a longer one is no decision.
     private static final int MAX_REPLY_BYTES = 16 * 1024;
 
-    // Little's law with Phase 8's peak, 1,857 transfers a second, and the risk engine's 50 ms p99 budget gives about
+    // Little's law with the load test's peak, 1,857 transfers a second, and the risk engine's 50 ms p99 budget gives about
     // 93 calls in flight. The JDK client opens a connection for each concurrent call, so without a cap every waiting
     // transfer, each on its own virtual thread, could hold a connection to the one risk engine process. A call over
     // the cap doesn't wait for a slot: waiting would spend the timeout on tally's side.

@@ -85,7 +85,7 @@ class OutboxRelayIT {
             assertThat(collector.ids()).containsAll(posted);
             assertThat(posted).hasSize(TRANSFERS).doesNotHaveDuplicates();
             assertThat(arrival).isLessThanOrEqualTo(DELIVERY_DEADLINE);
-            // Nothing fails in this test, so nothing may be sent twice. The dedupe is for failures (Phase 6).
+            // Nothing fails in this test, so nothing may be sent twice. The dedupe is for failures.
             assertThat(collector.duplicatesIgnored()).isZero();
         }
     }

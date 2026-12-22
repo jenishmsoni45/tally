@@ -267,6 +267,10 @@ What failed first in each scenario, the root cause and the fix: [docs/failure-ta
 - **The relay shared the posting timeout** (2026-10-19). Its 4 s wait for Kafka's acks ran inside the 5 s posting transaction timeout, so a slow database could roll back a batch Kafka had fully acknowledged and send it again. Fix: the relay has its own 10 s transaction timeout (`d709af3`).
 - **The first load script ran scenario B on A's leftovers** (2026-10-27). `scripts/load.sh` started one stack per invocation, so B ran on A's database and outbox backlog, and the six saturation steps shared one stack and one JVM. Fix: every run starts on a new stack with an empty database (`b021e34`), and the final scenario runs and the saturation run were made again on that code.
 
+## How it was built
+
+I designed this and reviewed each phase; AI tools helped with the implementation.
+
 ## More
 
 - [docs/design.md](docs/design.md): the problem, goals, ledger rules, and event ordering and delivery.

@@ -163,7 +163,7 @@ The transaction boundary stays on the posting service, so the guard call happens
 ### 4.3 The timeout
 
 - The whole guard call (connect, send, wait, read the body) ends within `tally.risk.timeout` plus a small margin, whatever the guard does: accept the connection and never answer, answer slowly, or send a body slowly. The tests measure this.
-- Connections to the guard are reused (keep-alive), so a normal call doesn't pay for a new TCP connection. tally closes a connection after 4 s idle, and the guard keeps an idle connection open for at least 5 s, so tally never sends a request on a connection the guard is closing. The JDK client doesn't retry a POST, so such a request would be no decision.
+- Connections to the guard are reused (keep-alive), so a normal call doesn't pay for a new TCP connection. tally closes an idle connection within about 4 s (the JDK's keep-alive set to 1 s, which it can overrun by up to 3 s), and the guard keeps an idle connection open for at least 5 s, so tally never sends a request on a connection the guard is closing. The JDK client doesn't retry a POST, so such a request would be no decision.
 - At most 100 calls are in flight at once: Little's law with the load test's peak, 1,857 transfers a second, and the guard's 50 ms p99 budget gives about 93. A transfer that finds 100 calls in flight doesn't wait for a slot: it is no decision at once, outcome `unavailable`, and gets the backup answer.
 - One way to get a hard deadline: build the client on the JDK `HttpClient` with a connect timeout and a per-request timeout that together fit within the budget. Only the measured bound counts.
 

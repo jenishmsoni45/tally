@@ -45,7 +45,7 @@ What tally doesn't do yet, and what I'd change next. The numbers are from [measu
 ## Risk check
 
 - There is no circuit breaker, so during an outage each transfer still asks the risk engine and can wait out the timeout.
-- The limit of 100 calls in flight and the 4 s keep-alive haven't been measured under load.
+- The limit of 100 calls in flight and the 1 s keep-alive haven't been measured under load.
 
 ## Testing
 
